@@ -18,7 +18,7 @@
 
 # Versión del script. Al publicar una nueva, súbela aquí y crea la etiqueta
 # git "v<versión>" (ver README).
-$Version = '1.15.0'
+$Version = '1.16.0'
 $RepoGitHub = 'amiguelp/WakeOnLan'
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -361,9 +361,9 @@ $cmbModo.Size = New-Object System.Drawing.Size(200, 23)
 $form.Controls.Add($cmbModo)
 $ayuda = New-Object System.Windows.Forms.ToolTip
 $ayuda.SetToolTip($txtUsuario,
-    "Cuenta del equipo remoto para Escritorio remoto y Apagar.`nCuenta local: usuario.  Cuenta de Microsoft: MicrosoftAccount\correo@ejemplo.com`nVacío: no se gestionan credenciales.")
+    "Cuenta del equipo remoto.`nEscritorio remoto se abre con este usuario ya escrito; la contraseña se escribe allí.`nApagar usa la contraseña guardada con el botón Contraseña….`nCuenta local: usuario.  Cuenta de Microsoft: MicrosoftAccount\correo@ejemplo.com")
 $ayuda.SetToolTip($btnClave,
-    'Guarda (o cambia) la contraseña en el Administrador de credenciales de Windows.')
+    'Guarda (o cambia) la contraseña para Apagar en el Administrador de credenciales de Windows.')
 $ayuda.SetToolTip($cmbModo,
     "Solo IP: a la IP del equipo.`nSolo broadcast: al broadcast de la red del equipo (por ejemplo 192.168.1.255).`nIP y broadcast: a los dos.")
 
@@ -517,8 +517,11 @@ function Invoke-Wol($cfg, [switch]$Silencioso) {
 
 # ---------------------------------------------------------------------------
 # Credenciales (Administrador de credenciales de Windows, API Cred*)
-#   TERMSRV/<equipo>  la usa Escritorio remoto (mstsc).
 #   <equipo>          la usa shutdown /m (conexión SMB/RPC).
+# Para Escritorio remoto no se guarda contraseña: en algunos equipos (p. ej.
+# con políticas de empresa) mstsc rechaza la credencial guardada con "The
+# credentials supplied to the package were not recognized", y en cambio
+# funciona escribiéndola. Se abre mstsc con el usuario ya escrito.
 # La contraseña va directamente a CredWrite: no pasa por ninguna línea de
 # órdenes ni por config.json.
 # ---------------------------------------------------------------------------
@@ -563,6 +566,13 @@ public static class WolCredApi {
 
     private const int CRED_PERSIST_LOCAL_MACHINE = 2;
 
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CredDeleteW")]
+    private static extern bool CredDelete(string target, int type, int flags);
+
+    public static bool Delete(string target, int type) {
+        return CredDelete(target, type, 0);
+    }
+
     public static bool Exists(string target, int type) {
         IntPtr p;
         if (!CredRead(target, type, 0, out p)) return false;
@@ -598,11 +608,15 @@ function Test-Credencial([string]$Destino) {
         ($Destino -like 'TERMSRV/*' -and [WolCredApi]::Exists($Destino, $CredGeneric))
 }
 
-# Guarda usuario y contraseña para RDP y para el apagado.
+# Guarda usuario y contraseña para el apagado. Borra además la credencial
+# genérica TERMSRV/<equipo> que guardaban versiones anteriores para RDP: si
+# existe, mstsc la usa en vez de preguntar, y es la que falla.
 function Save-Credenciales([string]$Equipo, [string]$Usuario, [string]$Clave) {
     Initialize-CredApi
-    [WolCredApi]::Write("TERMSRV/$Equipo", $CredGeneric, $Usuario, $Clave)
     [WolCredApi]::Write($Equipo, $CredDomainPassword, $Usuario, $Clave)
+    if ([WolCredApi]::Delete("TERMSRV/$Equipo", $CredGeneric)) {
+        Write-Log "Borrada la contraseña de Escritorio remoto que guardaban versiones anteriores (TERMSRV/$Equipo)."
+    }
 }
 
 # Ventana para pedir la contraseña. Devuelve $null si se cancela.
@@ -618,7 +632,7 @@ function Read-Clave([string]$Equipo, [string]$Usuario) {
     $f.ClientSize = New-Object System.Drawing.Size(360, 125)
 
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = "Contraseña de $Usuario en $Equipo.`nSe guardará en el Administrador de credenciales de Windows."
+    $l.Text = "Contraseña de $Usuario en $Equipo, para apagarlo.`nSe guardará en el Administrador de credenciales de Windows."
     $l.Location = New-Object System.Drawing.Point(12, 10)
     $l.Size = New-Object System.Drawing.Size(340, 36)
     $f.Controls.Add($l)
@@ -759,6 +773,24 @@ function Close-SesionesRdp([string]$Equipo, [int]$Puerto) {
 }
 
 function Start-Rdp($cfg) {
+    if ($cfg.Usuario) {
+        # mstsc rellena el usuario con UsernameHint de este equipo, y como no
+        # hay contraseña guardada, solo pide la contraseña.
+        try {
+            $clave = "HKCU:\Software\Microsoft\Terminal Server Client\Servers\$($cfg.Equipo)"
+            if (-not (Test-Path $clave)) { [void](New-Item -Path $clave -Force) }
+            Set-ItemProperty -Path $clave -Name UsernameHint -Value $cfg.Usuario
+        } catch {
+            Write-Log "No se ha podido indicar el usuario a Escritorio remoto: $($_.Exception.Message)"
+        }
+        # Quitar la credencial genérica que guardaban versiones anteriores.
+        try {
+            Initialize-CredApi
+            if ([WolCredApi]::Delete("TERMSRV/$($cfg.Equipo)", $CredGeneric)) {
+                Write-Log "Borrada la contraseña de Escritorio remoto que guardaban versiones anteriores (TERMSRV/$($cfg.Equipo))."
+            }
+        } catch { }
+    }
     $destino = $cfg.Equipo
     if ([int]$cfg.PuertoRdp -ne 3389) { $destino = '{0}:{1}' -f $cfg.Equipo, $cfg.PuertoRdp }
     Write-Log "Abriendo Escritorio remoto con $destino."
@@ -1001,7 +1033,6 @@ $btnRdp.Add_Click({
         return
     }
     Save-Config $cfg
-    if (-not (Confirm-Credencial $cfg "TERMSRV/$($cfg.Equipo)")) { return }
 
     if ($State.Encendido -eq $true) {
         Start-Rdp $cfg

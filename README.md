@@ -26,7 +26,7 @@ Rellena:
 |---|---|
 | Equipo | Nombre o IP del PC remoto. Una IP fija es más fiable: con el PC apagado el nombre puede no resolverse. |
 | Dirección MAC | MAC de la tarjeta de red del PC remoto. Con el PC encendido, el botón **Detectar** la obtiene de la tabla ARP. |
-| Usuario remoto | Cuenta del PC remoto con la que conectar por Escritorio remoto y apagarlo. Cuenta local: `usuario`. Cuenta de Microsoft: `MicrosoftAccount\correo@ejemplo.com`. Vacío: el script no gestiona credenciales (mstsc pide las suyas). |
+| Usuario remoto | Cuenta del PC remoto. Escritorio remoto se abre con ese usuario ya escrito y **Apagar** lo usa con la contraseña guardada (ver [Credenciales](#credenciales)). Cuenta local: `usuario`. Cuenta de Microsoft: `MicrosoftAccount\correo@ejemplo.com`. |
 | Enviar WOL a | **Solo IP**: a la IP del equipo. **Solo broadcast**: al broadcast de la red del equipo, suponiendo máscara /24 (para 192.168.1.102, `192.168.1.255`). **IP y broadcast** (por defecto): a los dos. En todos los casos el equipo tiene que poder resolverse a una IP; mejor indicarlo por IP. |
 | Espera máxima | Segundos que se espera a que arranque antes de dar el aviso. |
 
@@ -60,12 +60,10 @@ La etiqueta tiene que coincidir con `$Version`: si la etiqueta es mayor que la v
 
 ### Credenciales
 
-Si hay **Usuario remoto**, al pulsar **Conectar (RDP)** o **Apagar** el script comprueba (con la API `CredRead` de Windows) si el Administrador de credenciales de Windows tiene guardada la contraseña de ese equipo. Si no, la pide y la guarda dos veces:
+- **Conectar (RDP)**: no usa contraseña guardada. Abre Escritorio remoto con el **Usuario remoto** ya escrito (valor `UsernameHint` de mstsc) y la contraseña se escribe allí. En algunos equipos, por ejemplo con políticas de empresa, mstsc rechaza la contraseña guardada (*The credentials supplied to the package were not recognized*) aunque escrita funcione.
+- **Apagar**: si hay **Usuario remoto** y el Administrador de credenciales de Windows no tiene la contraseña de `<equipo>`, la pide y la guarda (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`). El botón **Contraseña…** permite cambiarla.
 
-- `TERMSRV/<equipo>`: la que usa Escritorio remoto, que ya no pide contraseña.
-- `<equipo>`: la que usa `shutdown /m` para apagarlo.
-
-El botón **Contraseña…** permite cambiarla (por ejemplo, si cambias la contraseña de esa cuenta). La contraseña se guarda con `CredWrite`, sin pasar por ninguna línea de órdenes, y no se guarda en `config.json`. Para borrarla: `cmdkey /delete:TERMSRV/<equipo>` y `cmdkey /delete:<equipo>`.
+Al guardar la contraseña o al conectar, el script borra la credencial `TERMSRV/<equipo>` de tipo genérico que guardaban versiones anteriores para Escritorio remoto. Para borrar la del apagado: `cmdkey /delete:<equipo>`.
 
 ### Apagado remoto
 
