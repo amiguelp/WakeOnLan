@@ -60,12 +60,12 @@ La etiqueta tiene que coincidir con `$Version`: si la etiqueta es mayor que la v
 
 ### Credenciales
 
-Si hay **Usuario remoto**, al pulsar **Conectar (RDP)** o **Apagar** el script comprueba (con la API `CredRead` de Windows) si el Administrador de credenciales de Windows tiene guardada la contraseña de ese equipo. Si no, la pide y la guarda dos veces:
+Si hay **Usuario remoto**, al pulsar **Conectar (RDP)** o **Apagar** el script comprueba (con la API `CredRead` de Windows) si tiene guardada la contraseña de ese equipo. Si no, la pide y la guarda en el Administrador de credenciales de Windows dos veces (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`):
 
-- `TERMSRV/<equipo>`: la que usa Escritorio remoto, que ya no pide contraseña.
-- `<equipo>`: la que usa `shutdown /m` para apagarlo.
+- `TERMSRV/<equipo>`: la que usa Escritorio remoto, que así no pide contraseña. Si en tu PC está activa la política *No permitir que se guarden contraseñas* (`DisablePasswordSaving`), Escritorio remoto la ignora y la pedirá siempre.
+- `WakeOnLan/<equipo>`: la del apagado. Al apagar, el script abre él mismo una conexión con `\\<equipo>\IPC$` con ese usuario y contraseña (como `net use`), lanza `shutdown /m` y cierra la conexión. Así no depende de que Windows use por su cuenta las credenciales guardadas, que en algunos equipos no lo hace.
 
-El botón **Contraseña…** permite cambiarla (por ejemplo, si cambias la contraseña de esa cuenta). La contraseña se guarda con `CredWrite`, sin pasar por ninguna línea de órdenes, y no se guarda en `config.json`. Para borrarla: `cmdkey /delete:TERMSRV/<equipo>` y `cmdkey /delete:<equipo>`.
+El botón **Contraseña…** permite cambiarlas. Para borrarlas: `cmdkey /delete:TERMSRV/<equipo>` y `cmdkey /delete:WakeOnLan/<equipo>`.
 
 ### Apagado remoto
 
