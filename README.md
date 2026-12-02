@@ -61,9 +61,9 @@ La etiqueta tiene que coincidir con `$Version`: si la etiqueta es mayor que la v
 ### Credenciales
 
 - **Conectar (RDP)**: no usa contraseña guardada. Abre Escritorio remoto con el **Usuario remoto** ya escrito (valor `UsernameHint` de mstsc) y la contraseña se escribe allí. En algunos equipos, por ejemplo con políticas de empresa, mstsc rechaza la contraseña guardada (*The credentials supplied to the package were not recognized*) aunque escrita funcione.
-- **Apagar**: si hay **Usuario remoto** y el Administrador de credenciales de Windows no tiene la contraseña de `<equipo>`, la pide y la guarda (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`). El botón **Contraseña…** permite cambiarla.
+- **Apagar**: si hay **Usuario remoto** y no hay contraseña guardada, la pide y la guarda en el Administrador de credenciales de Windows como credencial genérica `WakeOnLan/<equipo>` (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`). Al apagar, el script abre él mismo una conexión con `\\<equipo>\IPC$` con ese usuario y contraseña (como `net use`), lanza `shutdown /m` y cierra la conexión. Así no depende de que Windows use por su cuenta las credenciales guardadas, que en algunos equipos falla. El botón **Contraseña…** permite cambiarla.
 
-Al guardar la contraseña o al conectar, el script borra la credencial `TERMSRV/<equipo>` de tipo genérico que guardaban versiones anteriores para Escritorio remoto. Para borrar la del apagado: `cmdkey /delete:<equipo>`.
+Al guardar la contraseña o al conectar, el script borra la credencial `TERMSRV/<equipo>` de tipo genérico que guardaban versiones anteriores para Escritorio remoto. Para borrar la del apagado: `cmdkey /delete:WakeOnLan/<equipo>`.
 
 ### Apagado remoto
 
