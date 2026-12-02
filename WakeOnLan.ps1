@@ -18,7 +18,7 @@
 
 # Versión del script. Al publicar una nueva, súbela aquí y crea la etiqueta
 # git "v<versión>" (ver README).
-$Version = '1.17.0'
+$Version = '1.18.0'
 $RepoGitHub = 'amiguelp/WakeOnLan'
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -361,9 +361,9 @@ $cmbModo.Size = New-Object System.Drawing.Size(200, 23)
 $form.Controls.Add($cmbModo)
 $ayuda = New-Object System.Windows.Forms.ToolTip
 $ayuda.SetToolTip($txtUsuario,
-    "Cuenta del equipo remoto.`nEscritorio remoto se abre con este usuario ya escrito; la contraseña se escribe allí.`nApagar usa la contraseña guardada con el botón Contraseña….`nCuenta local: usuario.  Cuenta de Microsoft: MicrosoftAccount\correo@ejemplo.com")
+    "Cuenta del equipo remoto para Escritorio remoto y Apagar.`nCuenta local: usuario.  Cuenta de Microsoft: MicrosoftAccount\correo@ejemplo.com`nVacío: no se gestionan credenciales.")
 $ayuda.SetToolTip($btnClave,
-    'Guarda (o cambia) la contraseña para Apagar en el Administrador de credenciales de Windows.')
+    'Guarda (o cambia) la contraseña en el Administrador de credenciales de Windows.')
 $ayuda.SetToolTip($cmbModo,
     "Solo IP: a la IP del equipo.`nSolo broadcast: al broadcast de la red del equipo (por ejemplo 192.168.1.255).`nIP y broadcast: a los dos.")
 
@@ -517,11 +517,8 @@ function Invoke-Wol($cfg, [switch]$Silencioso) {
 
 # ---------------------------------------------------------------------------
 # Credenciales (Administrador de credenciales de Windows, API Cred*)
+#   TERMSRV/<equipo>  la usa Escritorio remoto (mstsc).
 #   <equipo>          la usa shutdown /m (conexión SMB/RPC).
-# Para Escritorio remoto no se guarda contraseña: en algunos equipos (p. ej.
-# con políticas de empresa) mstsc rechaza la credencial guardada con "The
-# credentials supplied to the package were not recognized", y en cambio
-# funciona escribiéndola. Se abre mstsc con el usuario ya escrito.
 # La contraseña va directamente a CredWrite: no pasa por ninguna línea de
 # órdenes ni por config.json.
 # ---------------------------------------------------------------------------
@@ -566,61 +563,6 @@ public static class WolCredApi {
 
     private const int CRED_PERSIST_LOCAL_MACHINE = 2;
 
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CredDeleteW")]
-    private static extern bool CredDelete(string target, int type, int flags);
-
-    public static bool Delete(string target, int type) {
-        return CredDelete(target, type, 0);
-    }
-
-    // Devuelve { usuario, contraseña } o null si no existe. Solo sirve para
-    // credenciales genéricas: Windows no deja leer la contraseña de las de
-    // dominio.
-    public static string[] Read(string target, int type) {
-        IntPtr p;
-        if (!CredRead(target, type, 0, out p)) return null;
-        try {
-            CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
-            string clave = c.CredentialBlobSize > 0
-                ? Marshal.PtrToStringUni(c.CredentialBlob, c.CredentialBlobSize / 2) : "";
-            return new string[] { c.UserName, clave };
-        } finally {
-            CredFree(p);
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private class NETRESOURCE {
-        public int dwScope;
-        public int dwType;
-        public int dwDisplayType;
-        public int dwUsage;
-        public string lpLocalName;
-        public string lpRemoteName;
-        public string lpComment;
-        public string lpProvider;
-    }
-
-    [DllImport("mpr.dll", CharSet = CharSet.Unicode, EntryPoint = "WNetAddConnection2W")]
-    private static extern int WNetAddConnection2(NETRESOURCE recurso, string clave, string usuario, int flags);
-
-    [DllImport("mpr.dll", CharSet = CharSet.Unicode, EntryPoint = "WNetCancelConnection2W")]
-    private static extern int WNetCancelConnection2(string nombre, int flags, bool forzar);
-
-    // Abre una conexión SMB a \\equipo\IPC$ con usuario y contraseña
-    // explícitos (como "net use"). Lanza Win32Exception si falla.
-    public static void Connect(string remoto, string usuario, string clave) {
-        WNetCancelConnection2(remoto, 0, true);   // por si quedó otra con otro usuario
-        NETRESOURCE r = new NETRESOURCE();
-        r.lpRemoteName = remoto;
-        int e = WNetAddConnection2(r, clave, usuario, 0);
-        if (e != 0) throw new Win32Exception(e);
-    }
-
-    public static void Disconnect(string remoto) {
-        WNetCancelConnection2(remoto, 0, true);
-    }
-
     public static bool Exists(string target, int type) {
         IntPtr p;
         if (!CredRead(target, type, 0, out p)) return false;
@@ -647,50 +589,20 @@ public static class WolCredApi {
 '@
 }
 
-# Credencial del script para apagar: genérica, para poder leer la contraseña
-# y pasarla explícitamente al abrir la conexión con el equipo. Windows no la
-# usa por su cuenta (en el portátil del usuario las credenciales guardadas
-# que Windows usa solo dejaron de funcionar; escritas en el momento, sí).
-function Get-DestinoCredencial([string]$Equipo) { "WakeOnLan/$Equipo" }
-
+# ¿Hay guardada una credencial para ese destino? mstsc, si se marca
+# "Recordar credenciales", la guarda como de dominio; cmdkey /generic, como
+# genérica. Vale cualquiera de las dos.
 function Test-Credencial([string]$Destino) {
     Initialize-CredApi
-    return [WolCredApi]::Exists($Destino, $CredGeneric)
+    return [WolCredApi]::Exists($Destino, $CredDomainPassword) -or
+        ($Destino -like 'TERMSRV/*' -and [WolCredApi]::Exists($Destino, $CredGeneric))
 }
 
-# Guarda usuario y contraseña para el apagado. Borra además la credencial
-# genérica TERMSRV/<equipo> que guardaban versiones anteriores para RDP: si
-# existe, mstsc la usa en vez de preguntar, y es la que falla.
+# Guarda usuario y contraseña para RDP y para el apagado.
 function Save-Credenciales([string]$Equipo, [string]$Usuario, [string]$Clave) {
     Initialize-CredApi
-    [WolCredApi]::Write((Get-DestinoCredencial $Equipo), $CredGeneric, $Usuario, $Clave)
-    if ([WolCredApi]::Delete("TERMSRV/$Equipo", $CredGeneric)) {
-        Write-Log "Borrada la contraseña de Escritorio remoto que guardaban versiones anteriores (TERMSRV/$Equipo)."
-    }
-}
-
-# Abre la conexión con \\<equipo>\IPC$ con la contraseña guardada, para que
-# shutdown /m la use. Devuelve el nombre de la conexión, para cerrarla luego.
-function Connect-Equipo([string]$Equipo) {
-    Initialize-CredApi
-    $cred = [WolCredApi]::Read((Get-DestinoCredencial $Equipo), $CredGeneric)
-    if (-not $cred) { throw 'No hay contraseña guardada para apagar (botón Contraseña…).' }
-    $remoto = "\\$Equipo\IPC$"
-    try {
-        [WolCredApi]::Connect($remoto, $cred[0], $cred[1])
-    } catch {
-        $e = $_.Exception.GetBaseException()
-        $pista = switch ($e.NativeErrorCode) {
-            1326    { 'Usuario o contraseña incorrectos (cámbiala con Contraseña…).' }
-            5       { 'Acceso denegado.' }
-            1219    { 'Ya hay otra conexión con ese equipo con otro usuario; ciérrala (net use * /delete) y vuelve a probar.' }
-            default { '' }
-        }
-        throw ("No se ha podido conectar con $Equipo como $($cred[0]): $($e.Message) $pista").Trim()
-    } finally {
-        $cred[1] = $null
-    }
-    return $remoto
+    [WolCredApi]::Write("TERMSRV/$Equipo", $CredGeneric, $Usuario, $Clave)
+    [WolCredApi]::Write($Equipo, $CredDomainPassword, $Usuario, $Clave)
 }
 
 # Ventana para pedir la contraseña. Devuelve $null si se cancela.
@@ -706,7 +618,7 @@ function Read-Clave([string]$Equipo, [string]$Usuario) {
     $f.ClientSize = New-Object System.Drawing.Size(360, 125)
 
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = "Contraseña de $Usuario en $Equipo, para apagarlo.`nSe guardará en el Administrador de credenciales de Windows."
+    $l.Text = "Contraseña de $Usuario en $Equipo.`nSe guardará en el Administrador de credenciales de Windows."
     $l.Location = New-Object System.Drawing.Point(12, 10)
     $l.Size = New-Object System.Drawing.Size(340, 36)
     $f.Controls.Add($l)
@@ -847,24 +759,6 @@ function Close-SesionesRdp([string]$Equipo, [int]$Puerto) {
 }
 
 function Start-Rdp($cfg) {
-    if ($cfg.Usuario) {
-        # mstsc rellena el usuario con UsernameHint de este equipo, y como no
-        # hay contraseña guardada, solo pide la contraseña.
-        try {
-            $clave = "HKCU:\Software\Microsoft\Terminal Server Client\Servers\$($cfg.Equipo)"
-            if (-not (Test-Path $clave)) { [void](New-Item -Path $clave -Force) }
-            Set-ItemProperty -Path $clave -Name UsernameHint -Value $cfg.Usuario
-        } catch {
-            Write-Log "No se ha podido indicar el usuario a Escritorio remoto: $($_.Exception.Message)"
-        }
-        # Quitar la credencial genérica que guardaban versiones anteriores.
-        try {
-            Initialize-CredApi
-            if ([WolCredApi]::Delete("TERMSRV/$($cfg.Equipo)", $CredGeneric)) {
-                Write-Log "Borrada la contraseña de Escritorio remoto que guardaban versiones anteriores (TERMSRV/$($cfg.Equipo))."
-            }
-        } catch { }
-    }
     $destino = $cfg.Equipo
     if ([int]$cfg.PuertoRdp -ne 3389) { $destino = '{0}:{1}' -f $cfg.Equipo, $cfg.PuertoRdp }
     Write-Log "Abriendo Escritorio remoto con $destino."
@@ -928,7 +822,6 @@ function Start-Apagado([string]$Equipo) {
         Salida  = $p.StandardOutput.ReadToEndAsync()
         Error   = $p.StandardError.ReadToEndAsync()
         Equipo  = $Equipo
-        Conexion = $null
     }
     Update-BotonApagar
     $btnApagar.Text = 'Apagando…'
@@ -940,7 +833,6 @@ function Complete-Apagado($Apagado) {
     $codigo = $Apagado.Proceso.ExitCode
     $texto = (($Apagado.Error.Result, $Apagado.Salida.Result) -join ' ').Trim()
     $Apagado.Proceso.Dispose()
-    if ($Apagado.Conexion) { try { [WolCredApi]::Disconnect($Apagado.Conexion) } catch { } }
     if ($codigo -eq 0) {
         Write-Log "Orden de apagado enviada a $($Apagado.Equipo)."
         $State.UltimaSonda = [DateTime]::MinValue
@@ -1076,16 +968,12 @@ $btnApagar.Add_Click({
     if ($respuesta -ne 'Yes') { return }
     $cfg = Get-FormConfig
     Save-Config $cfg
-    if (-not (Confirm-Credencial $cfg (Get-DestinoCredencial $equipo))) { return }
+    if (-not (Confirm-Credencial $cfg $equipo)) { return }
     Close-SesionesRdp $equipo ([int]$cfg.PuertoRdp)
-    $conexion = $null
     try {
-        if ($cfg.Usuario) { $conexion = Connect-Equipo $equipo }
         Start-Apagado $equipo
-        $State.Apagando.Conexion = $conexion
         Write-Log "Apagando $equipo…"
     } catch {
-        if ($conexion) { try { [WolCredApi]::Disconnect($conexion) } catch { } }
         Write-Log "Error al apagar: $($_.Exception.Message)"
         Show-Aviso "No se ha podido lanzar el apagado:`n$($_.Exception.Message)"
     }
@@ -1113,6 +1001,7 @@ $btnRdp.Add_Click({
         return
     }
     Save-Config $cfg
+    if (-not (Confirm-Credencial $cfg "TERMSRV/$($cfg.Equipo)")) { return }
 
     if ($State.Encendido -eq $true) {
         Start-Rdp $cfg
