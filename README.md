@@ -60,12 +60,12 @@ La etiqueta tiene que coincidir con `$Version`: si la etiqueta es mayor que la v
 
 ### Credenciales
 
-Si hay **Usuario remoto**, al pulsar **Conectar (RDP)** o **Apagar** el script comprueba (con la API `CredRead` de Windows) si tiene guardada la contraseña de ese equipo. Si no, la pide y la guarda en el Administrador de credenciales de Windows dos veces (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`):
+Si hay **Usuario remoto**, al pulsar **Conectar (RDP)** o **Apagar** el script comprueba (con la API `CredRead` de Windows) si tiene guardada la contraseña de ese equipo. Si no, la pide y la guarda en el Administrador de credenciales de Windows como `TERMSRV/<equipo>`, de tipo genérico (API `CredWrite`, sin pasar por ninguna línea de órdenes ni por `config.json`). Esa única credencial sirve para las dos cosas:
 
-- `TERMSRV/<equipo>`: la que usa Escritorio remoto, que así no pide contraseña. Si en tu PC está activa la política *No permitir que se guarden contraseñas* (`DisablePasswordSaving`), Escritorio remoto la ignora y la pedirá siempre.
-- `WakeOnLan/<equipo>`: la del apagado. Al apagar, el script abre él mismo una conexión con `\\<equipo>\IPC$` con ese usuario y contraseña (como `net use`), lanza `shutdown /m` y cierra la conexión. Así no depende de que Windows use por su cuenta las credenciales guardadas, que en algunos equipos no lo hace.
+- **Escritorio remoto** la usa directamente, así que no pide contraseña. Si en tu PC está activa la política *No permitir que se guarden contraseñas* (`DisablePasswordSaving`), la ignora y la pedirá siempre.
+- **Apagar**: el script lee la contraseña de esa credencial, abre él mismo una conexión con `\\<equipo>\IPC$` con ese usuario y contraseña (como `net use`), lanza `shutdown /m` y cierra la conexión. Así no depende de que Windows use por su cuenta las credenciales guardadas, que en algunos equipos no lo hace.
 
-El botón **Contraseña…** permite cambiarlas. Para borrarlas: `cmdkey /delete:TERMSRV/<equipo>` y `cmdkey /delete:WakeOnLan/<equipo>`.
+Si la guarda Escritorio remoto con *Recordar mis credenciales*, es de tipo dominio y el script no puede leerla, así que para apagar pedirá la contraseña. El botón **Contraseña…** permite cambiarla. Para borrarla: `cmdkey /delete:TERMSRV/<equipo>`.
 
 ### Apagado remoto
 

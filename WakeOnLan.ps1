@@ -18,7 +18,7 @@
 
 # Versión del script. Al publicar una nueva, súbela aquí y crea la etiqueta
 # git "v<versión>" (ver README).
-$Version = '1.19.0'
+$Version = '1.20.0'
 $RepoGitHub = 'amiguelp/WakeOnLan'
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -644,26 +644,29 @@ public static class WolCredApi {
 '@
 }
 
-# Credencial del script para apagar: WakeOnLan/<equipo>, genérica, para poder
-# leer la contraseña y pasarla explícitamente al abrir la conexión con el
-# equipo. Windows no la usa por su cuenta: en el portátil del usuario dejó de
-# usar las credenciales guardadas para apagar, y escritas en el momento sí
-# funcionan. TERMSRV/<equipo> sigue siendo la de Escritorio remoto.
-function Get-DestinoCredencial([string]$Equipo) { "WakeOnLan/$Equipo" }
+# Una sola credencial para Escritorio remoto y para apagar: TERMSRV/<equipo>,
+# genérica. Es la que usa mstsc, y al ser genérica el script puede leer la
+# contraseña para pasarla explícitamente al abrir la conexión con el equipo
+# antes de apagarlo (Windows no deja leer la de las credenciales de dominio).
+# Así el apagado no depende de que Windows use por su cuenta las credenciales
+# guardadas, que en el portátil del usuario dejó de hacer.
+function Get-DestinoCredencial([string]$Equipo) { "TERMSRV/$Equipo" }
 
-# Para TERMSRV/<equipo> vale también la de dominio que guarda mstsc con
-# "Recordar credenciales".
-function Test-Credencial([string]$Destino) {
+# -Legible: solo vale la genérica, cuya contraseña se puede leer (apagar).
+# Si no, para Escritorio remoto vale también la de dominio que guarda mstsc
+# con "Recordar credenciales".
+function Test-Credencial([string]$Destino, [switch]$Legible) {
     Initialize-CredApi
-    return [WolCredApi]::Exists($Destino, $CredGeneric) -or
-        ($Destino -like 'TERMSRV/*' -and [WolCredApi]::Exists($Destino, $CredDomainPassword))
+    if ([WolCredApi]::Exists($Destino, $CredGeneric)) { return $true }
+    return (-not $Legible) -and [WolCredApi]::Exists($Destino, $CredDomainPassword)
 }
 
-# Guarda usuario y contraseña para RDP y para el apagado.
+# Guarda usuario y contraseña (para RDP y para apagar). Borra la credencial
+# WakeOnLan/<equipo> que usaba la versión 1.19.0 para apagar.
 function Save-Credenciales([string]$Equipo, [string]$Usuario, [string]$Clave) {
     Initialize-CredApi
-    [WolCredApi]::Write("TERMSRV/$Equipo", $CredGeneric, $Usuario, $Clave)
     [WolCredApi]::Write((Get-DestinoCredencial $Equipo), $CredGeneric, $Usuario, $Clave)
+    [void][WolCredApi]::Delete("WakeOnLan/$Equipo", $CredGeneric)
 }
 
 # Abre la conexión con \\<equipo>\IPC$ con la contraseña guardada, para que
@@ -671,6 +674,7 @@ function Save-Credenciales([string]$Equipo, [string]$Usuario, [string]$Clave) {
 function Connect-Equipo([string]$Equipo) {
     Initialize-CredApi
     $cred = [WolCredApi]::Read((Get-DestinoCredencial $Equipo), $CredGeneric)
+    if (-not $cred) { $cred = [WolCredApi]::Read("WakeOnLan/$Equipo", $CredGeneric) }   # versión 1.19.0
     if (-not $cred) { throw 'No hay contraseña guardada para apagar (botón Contraseña…).' }
     $remoto = "\\$Equipo\IPC$"
     try {
@@ -759,13 +763,13 @@ function Request-Credenciales([string]$Equipo, [string]$Usuario) {
 
 # Si hay usuario configurado y falta la credencial de ese destino, la pide.
 # Devuelve $false solo si el usuario cancela o falla el guardado.
-function Confirm-Credencial($cfg, [string]$Destino) {
+function Confirm-Credencial($cfg, [string]$Destino, [switch]$Legible) {
     if (-not $cfg.Usuario) {
         Write-Log 'Sin usuario remoto: no se usan credenciales guardadas.'
         return $true
     }
     try {
-        if (Test-Credencial $Destino) {
+        if (Test-Credencial $Destino -Legible:$Legible) {
             Write-Log "Hay credenciales guardadas para $Destino (si fallan, cámbialas con Contraseña…)."
             return $true
         }
@@ -1055,7 +1059,7 @@ $btnApagar.Add_Click({
     if ($respuesta -ne 'Yes') { return }
     $cfg = Get-FormConfig
     Save-Config $cfg
-    if (-not (Confirm-Credencial $cfg (Get-DestinoCredencial $equipo))) { return }
+    if (-not (Confirm-Credencial $cfg (Get-DestinoCredencial $equipo) -Legible)) { return }
     Close-SesionesRdp $equipo ([int]$cfg.PuertoRdp)
     $conexion = $null
     try {
